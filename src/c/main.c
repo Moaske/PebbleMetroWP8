@@ -73,6 +73,27 @@
   // same reason.
   #define FEELS_Y_NUDGE     4
 
+  // Claude usage: two value lines on template 2's own Y positions, each with a
+  // thin gauge tucked above it.
+  //
+  // The gauge spans 90% of the TILE, not of the padded inner box, so it runs
+  // slightly into the padding on both sides -- which is the point, it reads as
+  // a rule across the tile. The width shares the tile's parity so that
+  // centring lands on a whole pixel.
+  #define CU_GAUGE_W        118    // 90% of TILE_DBL (132), rounded to even
+  #define CU_GAUGE_H        3
+  // Measured from the line's INK, not its draw position: s_font_sb starts
+  // inking some rows below the y it is drawn at, so a gauge placed relative
+  // to the y would float.
+  //
+  // That offset is 4 rows, NOT the 6 the desktop TTF measures at the same
+  // nominal size -- checked on the real display, where the first version sat
+  // directly on the tops of the digits. So 22 + 4 - 2 (gap) - 3 (height) = 21,
+  // and likewise 40 -> 39. Anything else derived from the mockup's metrics
+  // wants the same 2px correction.
+  #define CU_GAUGE1_Y       21
+  #define CU_GAUGE2_Y       39
+
   #define WEATHER_LEFT_MARGIN    6
   #define WEATHER_TOP_OFFSET     14
   #define WEATHER_ICON_Y_SUB     3
@@ -125,6 +146,14 @@
   // (15 against 11), which happens not to match the point-size difference the
   // way it does on Emery.
   #define FEELS_Y_NUDGE     4
+
+  // See the Emery block. 85 is odd like TILE_DBL (95), so it still centres on
+  // a whole pixel. The real ink offset here is 3, one less than the mockup's
+  // 4: 16 + 3 - 2 - 2 = 15, 29 + 3 - 2 - 2 = 28.
+  #define CU_GAUGE_W        85
+  #define CU_GAUGE_H        2
+  #define CU_GAUGE1_Y       15
+  #define CU_GAUGE2_Y       28
 
   #define WEATHER_LEFT_MARGIN    4
   #define WEATHER_TOP_OFFSET     10
@@ -202,6 +231,17 @@
 #define KEY_CAL_TITLE    MESSAGE_KEY_CAL_TITLE
 #define KEY_WIDE_SLOT    MESSAGE_KEY_WIDE_SLOT      // WideSlot below
 #define KEY_TILE_AVAIL   MESSAGE_KEY_TILE_AVAIL     // AVAIL_* bitmask
+// Claude usage. The percentages arrive as plain 0-100 ints; the reset times
+// arrive already rendered as "DD/MM@HH", because the phone knows the user's
+// timezone and the watch would otherwise have to be told it.
+#define KEY_CU_SESSION       MESSAGE_KEY_CU_SESSION
+#define KEY_CU_SESSION_RESET MESSAGE_KEY_CU_SESSION_RESET
+#define KEY_CU_WEEKLY        MESSAGE_KEY_CU_WEEKLY
+#define KEY_CU_WEEKLY_RESET  MESSAGE_KEY_CU_WEEKLY_RESET
+// Non-empty means the phone cannot currently see the usage, and says why.
+// Shown in place of the figures, which would otherwise sit there unchanged
+// and read as "you have used nothing" rather than "I cannot tell".
+#define KEY_CU_STATUS        MESSAGE_KEY_CU_STATUS
 // KEY_WIND_BFT is deliberately NOT read here. The phone converts to Beaufort
 // before sending, so the toggle reaches the watch as WIND_UNIT = WIND_UNIT_BFT
 // alongside an already-converted WIND_SPEED. Reading the toggle as well would
@@ -248,6 +288,13 @@
 #define PERSIST_POLLEN_OK    138
 #define PERSIST_WIDE_SLOT    139
 #define PERSIST_TILE_AVAIL   140
+// Usage IS persisted, unlike music and calendar. It is a slowly-moving figure
+// whose last known value stays roughly true, so showing it beats an empty
+// tile for the second or two before the phone answers on relaunch.
+#define PERSIST_CU_SESSION       141
+#define PERSIST_CU_SESSION_RESET 142
+#define PERSIST_CU_WEEKLY        143
+#define PERSIST_CU_WEEKLY_RESET  144
 // Music and calendar are NOT persisted. Both go stale within minutes, and a
 // watchface that reopened showing yesterday's meeting would be worse than one
 // showing nothing until the phone speaks. TILE_AVAIL is persisted, though,
@@ -304,6 +351,7 @@ typedef enum {
   WIDE_WEATHER  = 0,
   WIDE_MUSIC    = 1,
   WIDE_CALENDAR = 2,
+  WIDE_CLAUDE   = 3,
   WIDE_COUNT
 } WideSlot;
 static WideSlot s_wide_slot = WIDE_WEATHER;
@@ -316,6 +364,7 @@ static WideSlot s_wide_slot = WIDE_WEATHER;
 #define AVAIL_POLLEN  4
 #define AVAIL_MUSIC   8
 #define AVAIL_CAL     16
+#define AVAIL_CLAUDE  32
 static int s_tile_avail = 0;
 
 // Temperatures arrive in the user's own unit, so there is no value that is
@@ -369,6 +418,16 @@ static char s_music_artist[48] = "";
 static bool s_music_playing    = false;
 static char s_cal_times[20] = "";
 static char s_cal_title[64] = "";
+
+// Claude usage: percentages 0-100, -1 when nothing has arrived yet.
+static int  s_cu_session = -1;
+static int  s_cu_weekly  = -1;
+static char s_cu_session_reset[12] = "";   // "DD/MM@HH"
+static char s_cu_weekly_reset[12]  = "";
+// Deliberately NOT persisted: on relaunch the phone re-subscribes and says
+// again whether it can see the usage, and a banner restored from the last
+// run would be a guess about the present.
+static char s_cu_status[28] = "";
 
 // Set once at startup: true when the Health permission was refused, so the
 // health tiles can say "n/a" rather than showing a plausible-looking zero.
@@ -450,6 +509,7 @@ static const char *weather_icon_for(int idx) {
 #define ICON_HAND_HEART "q"   // resting heart rate (mdi hand-heart)
 #define ICON_POLLEN     "r"   // mdi flower-pollen
 #define ICON_MUSIC      "s"   // mdi music
+#define ICON_ASTERISK   "t"   // mdi asterisk
 // Same glyph as ICON_WEEK_ISO -- mdi calendar was already in the font for the
 // week tile. Named separately so the two uses can be told apart at the call
 // site, and so one can be repointed later without disturbing the other.
@@ -1561,6 +1621,77 @@ static void draw_wide_calendar(GContext *ctx, GRect inner, int px) {
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 }
 
+// ─── Wide tile: CLAUDE USAGE ─────────────────────────────────────────────────
+// One row per limit: a gauge, then the percentage on the left and the time the
+// limit resets on the right. The two text lines sit on template 2's own Y
+// positions, so they line up with a dual square tile beside them.
+static void draw_cu_row(GContext *ctx, GRect inner, int gauge_y, int line_y,
+                        const char *prefix, int pct, const char *reset) {
+  int gx = inner.origin.x - TILE_PAD_X + (TILE_DBL - CU_GAUGE_W) / 2;
+  GRect track = GRect(gx, inner.origin.y + gauge_y, CU_GAUGE_W, CU_GAUGE_H);
+
+  // The track is the theme's background rather than a dimmed accent: there is
+  // no mid-tone to dim towards on a 64-colour display, and a recess reads
+  // correctly against the accent in both themes.
+  graphics_context_set_fill_color(ctx, theme_bg());
+  graphics_fill_rect(ctx, track, 0, GCornerNone);
+
+  if (pct >= 0) {
+    int fill = (pct >= 100) ? CU_GAUGE_W : (CU_GAUGE_W * pct) / 100;
+    // Always leave a mark: a completely empty track reads as a broken tile
+    // rather than as "none used yet".
+    if (fill < 1) fill = 1;
+    graphics_context_set_fill_color(ctx, theme_fg());
+    graphics_fill_rect(ctx, GRect(track.origin.x, track.origin.y, fill, CU_GAUGE_H),
+                       0, GCornerNone);
+  }
+  graphics_context_set_fill_color(ctx, theme_bg());   // leave the context as found
+
+  int w = inner.size.w + TILE_PAD_X - T1_VAL_RIGHT_INSET;
+  // The prefix stays on the "--" form too, so the row keeps its shape while
+  // there is no figure to show.
+  char buf[12];
+  if (pct >= 0) snprintf(buf, sizeof(buf), "%s%d%%", prefix, pct);
+  else          snprintf(buf, sizeof(buf), "%s--", prefix);
+  graphics_draw_text(ctx, buf, s_font_sb,
+                     GRect(inner.origin.x, inner.origin.y + line_y, w, T2_LINE_H),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  if (reset[0] != '\0') {
+    graphics_draw_text(ctx, reset, s_font_sb,
+                       GRect(inner.origin.x, inner.origin.y + line_y, w, T2_LINE_H),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
+  }
+}
+
+static void draw_wide_claude(GContext *ctx, GRect inner, int px) {
+  draw_wide_title(ctx, inner, ICON_ASTERISK, "CLAUDE USAGE");
+
+  // A banner from the phone wins over the figures: whatever they say, they
+  // are no longer current. Falls back to the installed check for the moments
+  // before the phone has said anything at all.
+  const char *banner = NULL;
+  if (s_cu_status[0] != '\0') {
+    banner = s_cu_status;
+  } else if (s_cu_session < 0 && s_cu_weekly < 0 && !(s_tile_avail & AVAIL_CLAUDE)) {
+    banner = "No Claude Usage plugin";
+  }
+  if (banner) {
+    // Starts where the first value row would, not at the calendar tile's
+    // description line: the message stands in for the figures, so it should
+    // occupy the space they would have. Dropped to CAL_DESC_Y it read as text
+    // adrift near the bottom with a hole under the title.
+    int w = inner.size.w + px - T1_VAL_RIGHT_INSET;
+    graphics_draw_text(ctx, banner, s_font_sm,
+                       GRect(inner.origin.x, inner.origin.y + T2_LINE1_Y,
+                             w, CAL_DESC_BOX_H * 2),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+    return;
+  }
+
+  draw_cu_row(ctx, inner, CU_GAUGE1_Y, T2_LINE1_Y, "S ", s_cu_session, s_cu_session_reset);
+  draw_cu_row(ctx, inner, CU_GAUGE2_Y, T2_LINE2_Y, "W ", s_cu_weekly,  s_cu_weekly_reset);
+}
+
 // ─── Wide tile: weather ──────────────────────────────────────────────────────
 static void draw_wide_weather(GContext *ctx, GRect inner, int px) {
   char buf[32];
@@ -1699,6 +1830,7 @@ static void draw_tile_content(GContext *ctx, TileId id, GRect r) {
       switch (s_wide_slot) {
         case WIDE_MUSIC:    draw_wide_music(ctx, inner, px);    break;
         case WIDE_CALENDAR: draw_wide_calendar(ctx, inner, px); break;
+        case WIDE_CLAUDE:   draw_wide_claude(ctx, inner, px);   break;
         default:            draw_wide_weather(ctx, inner, px);  break;
       }
       break;
@@ -1925,6 +2057,37 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
     s_cal_title[sizeof(s_cal_title) - 1] = '\0';
   }
 
+  // Claude usage. Clamped rather than trusted, since the gauge width is
+  // computed straight from the figure.
+  if ((t = dict_find(iter, KEY_CU_SESSION))) {
+    int32_t v = t->value->int32;
+    if (v < 0) v = 0; else if (v > 100) v = 100;
+    s_cu_session = v;
+    persist_write_int(PERSIST_CU_SESSION, s_cu_session);
+  }
+  if ((t = dict_find(iter, KEY_CU_WEEKLY))) {
+    int32_t v = t->value->int32;
+    if (v < 0) v = 0; else if (v > 100) v = 100;
+    s_cu_weekly = v;
+    persist_write_int(PERSIST_CU_WEEKLY, s_cu_weekly);
+  }
+  if ((t = dict_find(iter, KEY_CU_SESSION_RESET))) {
+    strncpy(s_cu_session_reset, t->value->cstring, sizeof(s_cu_session_reset) - 1);
+    s_cu_session_reset[sizeof(s_cu_session_reset) - 1] = '\0';
+    persist_write_string(PERSIST_CU_SESSION_RESET, s_cu_session_reset);
+  }
+  if ((t = dict_find(iter, KEY_CU_WEEKLY_RESET))) {
+    strncpy(s_cu_weekly_reset, t->value->cstring, sizeof(s_cu_weekly_reset) - 1);
+    s_cu_weekly_reset[sizeof(s_cu_weekly_reset) - 1] = '\0';
+    persist_write_string(PERSIST_CU_WEEKLY_RESET, s_cu_weekly_reset);
+  }
+  // An empty string is meaningful here -- it is how the phone says the
+  // figures are live again -- so this is copied whenever the key is present.
+  if ((t = dict_find(iter, KEY_CU_STATUS))) {
+    strncpy(s_cu_status, t->value->cstring, sizeof(s_cu_status) - 1);
+    s_cu_status[sizeof(s_cu_status) - 1] = '\0';
+  }
+
   // Slot assignments, range-checked so a stale setting can't index past the
   // content table.
   {
@@ -2092,6 +2255,12 @@ static void init(void) {
   if (persist_exists(PERSIST_POLLEN_TIER))  s_pollen_tier  = persist_read_int(PERSIST_POLLEN_TIER);
   if (persist_exists(PERSIST_POLLEN_OK))    s_pollen_ok    = (persist_read_int(PERSIST_POLLEN_OK) == 1);
   if (persist_exists(PERSIST_TILE_AVAIL))   s_tile_avail   = persist_read_int(PERSIST_TILE_AVAIL);
+  if (persist_exists(PERSIST_CU_SESSION))   s_cu_session   = persist_read_int(PERSIST_CU_SESSION);
+  if (persist_exists(PERSIST_CU_WEEKLY))    s_cu_weekly    = persist_read_int(PERSIST_CU_WEEKLY);
+  if (persist_exists(PERSIST_CU_SESSION_RESET))
+    persist_read_string(PERSIST_CU_SESSION_RESET, s_cu_session_reset, sizeof(s_cu_session_reset));
+  if (persist_exists(PERSIST_CU_WEEKLY_RESET))
+    persist_read_string(PERSIST_CU_WEEKLY_RESET, s_cu_weekly_reset, sizeof(s_cu_weekly_reset));
   if (persist_exists(PERSIST_LOCATION))     persist_read_string(PERSIST_LOCATION, s_location, sizeof(s_location));
   {
     const uint32_t pk[4] = { PERSIST_TILE_A, PERSIST_TILE_B, PERSIST_TILE_C, PERSIST_TILE_D };

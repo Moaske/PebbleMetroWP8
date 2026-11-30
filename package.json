@@ -75,7 +75,12 @@
             "WIND_BFT",
             "wind_bft_toggle",
             "TILE_AVAIL",
-            "feels_like_toggle"
+            "feels_like_toggle",
+            "CU_SESSION",
+            "CU_SESSION_RESET",
+            "CU_WEEKLY",
+            "CU_WEEKLY_RESET",
+            "CU_STATUS"
         ],
         "projectType": "native",
         "resources": {
@@ -126,7 +131,7 @@
                     "type": "font"
                 },
                 {
-                    "characterRegex": "[a-sA-Z0-9:;<=>?@]",
+                    "characterRegex": "[a-tA-Z0-9:;<=>?@]",
                     "file": "fonts/MetroIcons.ttf",
                     "name": "FONT_ICONS_28",
                     "targetPlatforms": [
@@ -144,7 +149,7 @@
                     "type": "font"
                 },
                 {
-                    "characterRegex": "[a-sA-Z0-9:;<=>?@]",
+                    "characterRegex": "[a-tA-Z0-9:;<=>?@]",
                     "file": "fonts/MetroIcons.ttf",
                     "name": "FONT_ICONS_20",
                     "targetPlatforms": [
@@ -171,7 +176,7 @@
                     "type": "font"
                 },
                 {
-                    "characterRegex": "[a-sA-Z0-9:;<=>?@]",
+                    "characterRegex": "[a-tA-Z0-9:;<=>?@]",
                     "file": "fonts/MetroIcons.ttf",
                     "name": "FONT_ICONS_18",
                     "targetPlatforms": [
@@ -180,7 +185,7 @@
                     "type": "font"
                 },
                 {
-                    "characterRegex": "[a-sA-Z0-9:;<=>?@]",
+                    "characterRegex": "[a-tA-Z0-9:;<=>?@]",
                     "file": "fonts/MetroIcons.ttf",
                     "name": "FONT_ICONS_13",
                     "targetPlatforms": [
@@ -250,5 +255,5 @@
             "watchface": true
         }
     },
-    "version": "2.0.1"
+    "version": "2.1.0"
 }

@@ -5,7 +5,7 @@
   },
   {
     "type": "text",
-    "defaultValue": "For the full set of tiles — air quality, UV/smog and pollen — install the <a href=\"https://apps.repebble.com/openmeteo_13d06d4a933e4bbab47c8756\" id=\"mt-om-link\">OpenMeteo plugin</a>."
+    "defaultValue": "<div id=\"mt-om-status\"></div>"
   },
   {
     "type": "text",
@@ -450,6 +450,10 @@
         "defaultValue": "Music needs the Music plugin, which is Android only. Calendar needs the Calendar plugin. Options you cannot use are not listed."
       },
       {
+        "type": "text",
+        "defaultValue": "<div id=\"mt-cu-status\"></div>"
+      },
+      {
         "type": "select",
         "messageKey": "wide_slot_select",
         "label": "Wide tile shows",
@@ -458,6 +462,10 @@
           {
             "label": "Calendar",
             "value": "2"
+          },
+          {
+            "label": "Claude usage",
+            "value": "3"
           },
           {
             "label": "Music",

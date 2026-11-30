@@ -147,7 +147,9 @@ var OPENMETEO_UUID = '25dadbd3-f061-44c3-b6c2-5d657aa9d2d0';
 // Which plugin-backed tiles can actually be shown. The watch gets this as a
 // bitmask so it can draw a sensible blank, and custom-clay.js reads the same
 // facts out of localStorage to drop unavailable tiles from the picker.
-var AVAIL_WEATHER = 1, AVAIL_AIR = 2, AVAIL_POLLEN = 4, AVAIL_MUSIC = 8, AVAIL_CAL = 16;
+var CLAUDE_UUID = '2482d1ee-9497-4aa2-b403-2064f76f1025';
+var AVAIL_WEATHER = 1, AVAIL_AIR = 2, AVAIL_POLLEN = 4, AVAIL_MUSIC = 8, AVAIL_CAL = 16,
+    AVAIL_CLAUDE = 32;
 var AVAIL_KEY = 'mt_tile_avail';
 
 // Must match TEMP_UNKNOWN in main.c. Sent in place of an apparent temperature
@@ -542,9 +544,38 @@ function sendMsg(msg, what) {
   });
 }
 
-function onSourceError(what, bit) {
+// Only two codes mean the source is not there to be had. Everything else --
+// a sign-in the user has not finished, a provider that timed out, a rate
+// limit -- means it exists and simply could not answer this time.
+//
+// The distinction matters more than it looks. Clearing the bit takes the tile
+// out of the settings picker, and if it was the one selected, the picker falls
+// back to its first remaining option. So treating "sign in with Claude" as
+// "not installed" would quietly un-pick a tile the user had deliberately
+// chosen, moments after they chose it.
+function sourceIsAbsent(code) {
+  return code === 'PLUGIN_UNAVAILABLE' || code === 'PERMISSION_DENIED';
+}
+
+// A single availability bit says whether a source EXISTS; it cannot say
+// whether it is actually answering. The settings page needs the difference,
+// because "install this plugin" and "finish signing in to the plugin you
+// already have" are different instructions. Keyed by the same short names the
+// page uses: 'air', 'claude', and so on.
+var srcStatus = {};
+
+function setStatus(name, state) { if (name) srcStatus[name] = state; }
+
+function statusFromCode(code) {
+  if (sourceIsAbsent(code)) return 'missing';
+  if (code === 'AUTH_REQUIRED') return 'auth';
+  return 'error';
+}
+
+function onSourceError(what, bit, name) {
   return function (err) {
     var code = err && err.code;
+    setStatus(name, statusFromCode(code));
     if (code === 'PLUGIN_UNAVAILABLE') {
       console.log(what + ': no plugin installed');
     } else if (code === 'PERMISSION_DENIED') {
@@ -554,7 +585,7 @@ function onSourceError(what, bit) {
     } else {
       console.log(what + ' error ' + code + ': ' + (err && err.message));
     }
-    if (bit) setAvail(bit, false);
+    if (bit && sourceIsAbsent(code)) setAvail(bit, false);
   };
 }
 
@@ -583,7 +614,7 @@ function subscribeWeather() {
       setAvail(AVAIL_WEATHER, true);
       applyWeather(lastWeatherProps);
     },
-    onError: onSourceError('Weather', AVAIL_WEATHER)
+    onError: onSourceError('Weather', AVAIL_WEATHER, 'weather')
   });
 }
 
@@ -685,12 +716,13 @@ function subscribeAir() {
       var aqi = propNum(p, 'european_aqi');
       var o3  = propNum(p, 'ozone');
       setAvail(AVAIL_AIR, aqi !== null);
+      setStatus('air', aqi !== null ? 'ok' : 'error');
       var msg = {};
       if (aqi !== null) msg[messageKeys.AQI]   = Math.round(aqi);
       if (o3  !== null) msg[messageKeys.OZONE] = Math.round(o3);
       if (aqi !== null || o3 !== null) sendMsg(msg, 'Air: aqi=' + aqi + ' o3=' + o3);
     },
-    onError: onSourceError('Air quality', AVAIL_AIR)
+    onError: onSourceError('Air quality', AVAIL_AIR, 'air')
   });
 }
 
@@ -716,7 +748,7 @@ function subscribePollen() {
       if (tier !== null) msg[messageKeys.POLLEN_TIER] = Math.round(tier);
       sendMsg(msg, 'Pollen: available=' + ok + ' tier=' + tier);
     },
-    onError: onSourceError('Pollen', AVAIL_POLLEN)
+    onError: onSourceError('Pollen', AVAIL_POLLEN, 'pollen')
   });
 }
 
@@ -739,7 +771,7 @@ function subscribeMusic() {
       msg[messageKeys.MUSIC_PLAYING] = (playing === false) ? 0 : (title ? 1 : 0);
       sendMsg(msg, 'Music: ' + (title || '(nothing)') + ' / ' + (artist || ''));
     },
-    onError: onSourceError('Music', AVAIL_MUSIC)
+    onError: onSourceError('Music', AVAIL_MUSIC, 'music')
   });
 }
 
@@ -814,7 +846,7 @@ function subscribeCalendar() {
       msg[messageKeys.CAL_TITLE] = title;
       sendMsg(msg, 'Calendar: ' + times + ' ' + title);
     },
-    onError: onSourceError('Calendar', AVAIL_CAL)
+    onError: onSourceError('Calendar', AVAIL_CAL, 'calendar')
   });
 }
 
@@ -822,6 +854,61 @@ function subscribeCalendar() {
 // enumeratePlugins() tells us up front, so the settings page can drop tiles the
 // user could never fill. The subscriptions below still carry their own error
 // handling: a plugin can be disabled between this call and the data arriving.
+// ─── Claude usage ────────────────────────────────────────────────────────────
+// "DD/MM@HH" in the phone's own timezone. Done here rather than on the watch
+// because the timestamp is a bare instant: rendering it needs a timezone, and
+// the phone has one without being told.
+function resetStamp(ts) {
+  if (ts === null) return '';
+  var d = new Date(ts * 1000);
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  return two(d.getDate()) + '/' + two(d.getMonth() + 1) + '@' + two(d.getHours());
+}
+
+function subscribeClaude() {
+  subscribe({
+    category: 'claude',
+    item: 'usage',
+    // Named explicitly: unlike weather, there is no notion of a user-preferred
+    // Claude source, and this is the plugin the tile was designed against.
+    plugin: CLAUDE_UUID,
+    properties: ['session', 'session_resets', 'weekly', 'weekly_resets'],
+    onData: function (data) {
+      var inst = data && data.instances && data.instances[0];
+      setAvail(AVAIL_CLAUDE, true);
+      setStatus('claude', 'ok');
+      if (!inst) return;
+      var p = inst.properties || {};
+      var msg = {};
+      // Clears any banner the watch was showing; figures are live again.
+      msg[messageKeys.CU_STATUS] = '';
+      // numericValue is the canonical 0-100; the shortText ("47%") is for
+      // display, and the watch formats its own.
+      var sess = propNum(p, 'session'), week = propNum(p, 'weekly');
+      if (sess !== null) msg[messageKeys.CU_SESSION] = Math.round(sess);
+      if (week !== null) msg[messageKeys.CU_WEEKLY]  = Math.round(week);
+      msg[messageKeys.CU_SESSION_RESET] = resetStamp(propTime(p, 'session_resets'));
+      msg[messageKeys.CU_WEEKLY_RESET]  = resetStamp(propTime(p, 'weekly_resets'));
+      sendMsg(msg, 'Claude usage: session ' + sess + '% weekly ' + week + '%');
+    },
+    onError: function (err) {
+      onSourceError('Claude usage', AVAIL_CLAUDE, 'claude')(err);
+      // Without this the watch keeps drawing the last percentages it was
+      // given, for as long as the session stays expired -- which reads as
+      // "you have used nothing since Monday" rather than "I cannot see your
+      // usage any more". Say which it is instead.
+      var code = err && err.code;
+      var msg = {};
+      msg[messageKeys.CU_STATUS] =
+        (code === 'AUTH_REQUIRED')   ? 'Sign in to the plugin'
+      : (code === 'PLUGIN_UNAVAILABLE' || code === 'PERMISSION_DENIED')
+                                     ? 'No Claude Usage plugin'
+      :                                'Usage unavailable';
+      sendMsg(msg, 'Claude usage banner: ' + msg[messageKeys.CU_STATUS]);
+    }
+  });
+}
+
 function detectPlugins() {
   var found = 0;
   availKnown = false;
@@ -837,6 +924,7 @@ function detectPlugins() {
         if (cat === 'pollen'   && items.indexOf('forecast') >= 0) found |= AVAIL_POLLEN;
         if (cat === 'music'    && items.indexOf('track')    >= 0) found |= AVAIL_MUSIC;
         if (cat === 'calendar' && items.indexOf('event')    >= 0) found |= AVAIL_CAL;
+        if (cat === 'claude'   && items.indexOf('usage')    >= 0) found |= AVAIL_CLAUDE;
       }
     }
   } catch (e) {
@@ -870,6 +958,7 @@ function subscribeAll() {
   subscribePollen();
   subscribeMusic();
   subscribeCalendar();
+  subscribeClaude();
 }
 
 
@@ -881,7 +970,7 @@ Pebble.addEventListener('showConfiguration', function() {
   // reserves for exactly this -- it cannot go through localStorage, because
   // the config page is a webview on its own origin and shares nothing with
   // this sandbox.
-  clay.meta.userData = { avail: avail, known: availKnown };
+  clay.meta.userData = { avail: avail, known: availKnown, status: srcStatus };
   Pebble.openURL(clay.generateUrl());
 });
 
