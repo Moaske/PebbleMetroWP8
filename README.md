@@ -22,6 +22,7 @@ This tile will append the first character of the Info column to the custom week-
 
 Select any of these tiles for the Wide Tile. Available tiles:
 - Calendar
+- Claude Usage (requires Claude Usage plugin:  https://apps.repebble.com/61ec69843e964b6ea499df42)
 - Music
 - Weather
 
