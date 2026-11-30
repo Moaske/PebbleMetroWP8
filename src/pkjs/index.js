@@ -744,14 +744,52 @@ function subscribeMusic() {
 }
 
 // ─── calendar/event (built-in) ───────────────────────────────────────────────
+// ─── Picking the next event that has not begun ───────────────────────────────
+// The calendar source keeps an event you are part-way through: it sorts by
+// start time but filters on end time. For a "NEXT EVENT" tile that is the
+// wrong one -- a meeting you are already sitting in tells you nothing you do
+// not know -- so the first instance whose start is still ahead of us wins.
+//
+// All-day events are the exception. One of those began at midnight, so a
+// plain start-is-in-the-future test would drop it the moment its day arrived
+// and it would only ever be visible the day before. They are day markers
+// rather than appointments, so they count as upcoming until they end, which
+// is the state the source already guarantees.
+//
+// Set GRACE_SEC above 0 to keep an event that started very recently -- 300
+// would hold one for five minutes after it began.
+var CAL_GRACE_SEC = 0;
+
+function nextNotStarted(instances) {
+  if (!instances || !instances.length) return null;
+  var now = Date.now() / 1000;
+  for (var i = 0; i < instances.length; i++) {
+    var inst = instances[i];
+    var p = (inst && inst.properties) || {};
+    if (propBool(p, 'all_day') === true) return inst;
+    var start = propTime(p, 'starts_at');
+    // No timestamp to judge by: take it rather than silently skip a real
+    // event, since the text shape alone cannot say which day it falls on.
+    if (start === null) return inst;
+    if (start > now - CAL_GRACE_SEC) return inst;
+  }
+  return null;   // everything on offer is already under way
+}
+
 function subscribeCalendar() {
   subscribe({
     category: 'calendar',
     item: 'event',
     properties: ['name', 'starts_at', 'ends_at', 'all_day'],
-    limit: 1,          // instances come soonest-first, so one is the next event
+    // Not 1. The plugin sorts by start time but SELECTS on end time -- its own
+    // comment: "an event you are in the middle of is still upcoming" -- so
+    // instance 0 can be a meeting that is already running, and asking for one
+    // instance would leave nothing to fall back to. A handful covers being sat
+    // inside several overlapping events at once; only one is ever sent on to
+    // the watch, so the extra instances cost nothing there.
+    limit: 5,
     onData: function (data) {
-      var inst = data && data.instances && data.instances[0];
+      var inst = nextNotStarted(data && data.instances);
       setAvail(AVAIL_CAL, true);
       var msg = {};
       if (!inst) {
