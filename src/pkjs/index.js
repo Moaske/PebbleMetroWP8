@@ -17,7 +17,17 @@ var messageKeys = require('message_keys');
 // customClay injects a live watchface preview at the top of the settings
 // page that reacts to the accent/theme controls as they're changed — see
 // custom-clay.js for why it has to be a fully self-contained function.
-var clay = new Clay(clayConfig, customClay, { autoHandleEvents: false });
+// clayUserData is handed to the settings page as clayConfig.meta.userData, and
+// is passed in through the constructor rather than only assigned in
+// showConfiguration. Clay rebuilds meta from scratch inside _populateMeta() on
+// every 'ready', taking userData from the options object it captured here --
+// so an assignment made anywhere else is lost the next time 'ready' fires, and
+// the page then sees no userData at all and reports every plugin as unknown.
+// Passing the SAME object and mutating it in place means whichever of the two
+// paths runs last, the page gets current values.
+var clayUserData = { avail: 0, known: false, status: {} };
+var clay = new Clay(clayConfig, customClay,
+                    { autoHandleEvents: false, userData: clayUserData });
 
 // ─── AppMessage keys ──────────────────────────────────────────────────────────
 // Pulled from the generated message_keys module (built from the
@@ -156,16 +166,27 @@ var AVAIL_KEY = 'mt_tile_avail';
 // to mean "there isn't one", which is how the feels-like toggle reaches the
 // watch without main.c knowing a setting exists.
 var TEMP_UNKNOWN = -999;
+// Seeded from the last successful detection rather than starting at zero.
+// The settings page can be opened before 'ready' has run detectPlugins() --
+// on some launches the host fires showConfiguration first -- and a cold 0
+// would tell the page that nothing is installed, which is worse than telling
+// it what was installed a moment ago. detectPlugins() corrects it either way.
 var avail = 0;
+var availSeeded = false;
+try {
+  var cached = parseInt(localStorage.getItem(AVAIL_KEY), 10);
+  if (!isNaN(cached)) { avail = cached; availSeeded = true; }
+} catch (e) {}
 // Whether `avail` is an answer at all. false means enumeratePlugins() could
 // not be consulted, which the settings page has to tell apart from "nothing
 // installed" -- it hides options on the strength of this.
-var availKnown = false;
+var availKnown = availSeeded;
 
 function setAvail(bit, on) {
   var next = on ? (avail | bit) : (avail & ~bit);
   if (next === avail) return;
   avail = next;
+  syncUserData();
   try { localStorage.setItem(AVAIL_KEY, String(avail)); } catch (e) {}
   var m = {}; m[messageKeys.TILE_AVAIL] = avail;
   Pebble.sendAppMessage(m, null, function (err) {
@@ -564,7 +585,19 @@ function sourceIsAbsent(code) {
 // page uses: 'air', 'claude', and so on.
 var srcStatus = {};
 
-function setStatus(name, state) { if (name) srcStatus[name] = state; }
+// Keeps the object Clay captured in step with the live values. Mutated in
+// place rather than replaced, because Clay holds this exact reference.
+function syncUserData() {
+  clayUserData.avail  = avail;
+  clayUserData.known  = availKnown;
+  clayUserData.status = srcStatus;
+}
+
+function setStatus(name, state) {
+  if (!name) return;
+  srcStatus[name] = state;
+  syncUserData();
+}
 
 function statusFromCode(code) {
   if (sourceIsAbsent(code)) return 'missing';
@@ -942,10 +975,14 @@ function detectPlugins() {
     // telling the watch and the settings page that every source vanished --
     // a stale answer beats a confidently wrong one. It stays 0 on a runtime
     // that has never managed the call, which is the right answer there.
-    try { avail = parseInt(localStorage.getItem(AVAIL_KEY), 10) || 0; }
-    catch (e) { avail = 0; }
+    try {
+      var c = parseInt(localStorage.getItem(AVAIL_KEY), 10);
+      if (!isNaN(c)) { avail = c; availKnown = true; }  // an older answer is still an answer
+      else           { avail = 0; }
+    } catch (e) { avail = 0; }
   }
 
+  syncUserData();
   var m = {}; m[messageKeys.TILE_AVAIL] = avail;
   sendMsg(m, 'Plugins available: 0b' + avail.toString(2) +
              (availKnown ? '' : ' (from cache -- enumeratePlugins failed)'));
@@ -970,7 +1007,10 @@ Pebble.addEventListener('showConfiguration', function() {
   // reserves for exactly this -- it cannot go through localStorage, because
   // the config page is a webview on its own origin and shares nothing with
   // this sandbox.
-  clay.meta.userData = { avail: avail, known: availKnown, status: srcStatus };
+  syncUserData();
+  // Also assigned straight onto meta: if 'ready' has not run yet this is the
+  // only path that fills it, and if it has, this is simply the newer value.
+  clay.meta.userData = clayUserData;
   Pebble.openURL(clay.generateUrl());
 });
 
