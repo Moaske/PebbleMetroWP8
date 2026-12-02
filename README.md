@@ -4,7 +4,7 @@ For Pebble Time 2, Time and Time Steel (Emery & Basalt).<br>
 Current version: 2.1.2  |  https://apps.repebble.com/metro-wp8_b406d87ebcd144ff9cd278a3
 
 ## Features
-- Clock tile (follows watch settings for 12/24h) and weekday/date tile.
+- Clock tile (follows watch settings for 12/24h) and weekday/date tile (foillows language settings).
 - Light and Dark theme
 - 16 Accent colours
 - 2 Random tiles flip once each, every time you flick your wrist (or when the light comes on)
