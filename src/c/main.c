@@ -60,7 +60,10 @@
   // which is why the two description lines are drawn separately rather than
   // left to Pebble's own word wrap.
   #define CAL_TIMES_Y       (LABEL_H + 2)
-  #define CAL_DESC_Y        (CAL_TIMES_Y + 18)
+  // +16, not the +18 the mockup wanted: on the real display a descender on
+  // the second line all but touched the tile's bottom edge. The times line
+  // stays where it is, so the 2px comes out of the gap below it.
+  #define CAL_DESC_Y        (CAL_TIMES_Y + 16)
   #define CAL_DESC_LH       13
   // Each line gets a slightly taller box than the line pitch so descenders
   // ('p', 'g') are not clipped; the last box ends level with the tile's own
@@ -93,6 +96,16 @@
   // wants the same 2px correction.
   #define CU_GAUGE1_Y       21
   #define CU_GAUGE2_Y       39
+  // Ink-flush alignment of the two value lines with the gauge above them.
+  // Pebble draws a glyph at cursor + offset_left and advances by the glyph's
+  // own advance, so a string's ink sits inside its box by the first glyph's
+  // left bearing, and at the right by (advance - left - width) of the last.
+  // Those are baked into the font resource, so they are constants here --
+  // measured off resources/fonts/seguisb.ttf rendered exactly the way
+  // tools/font/fontgen.py bakes it (set_pixel_sizes(0, 14), MONO target).
+  #define CU_DIGIT_LSB      { 1, 1, 1, 1, 0, 1, 1, 0, 1, 1 }   // '0'..'9'
+  #define CU_DIGIT_RSB      { 0, 1, 1, 1, 0, 1, 0, 1, 0, 0 }   // '0'..'9'
+  #define CU_DASH_LSB       1    // the "--" placeholder
 
   #define WEATHER_LEFT_MARGIN    6
   #define WEATHER_TOP_OFFSET     14
@@ -139,7 +152,8 @@
   // Emery's 13px pitch the second line overran the tile by 1px.
   #define TITLE_ICON_NUDGE  (-2)
   #define CAL_TIMES_Y       (LABEL_H + 1)
-  #define CAL_DESC_Y        (CAL_TIMES_Y + 12)
+  // See the Emery block: half the lift, this display being that much smaller.
+  #define CAL_DESC_Y        (CAL_TIMES_Y + 11)
   #define CAL_DESC_LH       9
   #define CAL_DESC_BOX_H    (CAL_DESC_LH + 3)
   // 4 here too, not 3: this follows the fonts' actual ascent difference
@@ -154,6 +168,12 @@
   #define CU_GAUGE_H        2
   #define CU_GAUGE1_Y       15
   #define CU_GAUGE2_Y       28
+  // See the Emery block. Same font at 10px, so the bearings differ: here it
+  // is '7' that reaches the end of its advance and every other digit that
+  // leaves a column.
+  #define CU_DIGIT_LSB      { 0, 0, 0, 1, 0, 1, 1, 0, 0, 0 }   // '0'..'9'
+  #define CU_DIGIT_RSB      { 1, 1, 1, 1, 1, 1, 1, 0, 1, 1 }   // '0'..'9'
+  #define CU_DASH_LSB       1
 
   #define WEATHER_LEFT_MARGIN    4
   #define WEATHER_TOP_OFFSET     10
@@ -1625,8 +1645,32 @@ static void draw_wide_calendar(GContext *ctx, GRect inner, int px) {
 // One row per limit: a gauge, then the percentage on the left and the time the
 // limit resets on the right. The two text lines sit on template 2's own Y
 // positions, so they line up with a dual square tile beside them.
+static const uint8_t s_cu_digit_rsb[10] = CU_DIGIT_RSB;
+static const uint8_t s_cu_digit_lsb[10] = CU_DIGIT_LSB;
+
+// Blank columns before the first glyph's ink. A box pulled left by this much
+// puts that ink on the column we are aiming at. Both strings in the row start
+// with a digit, bar the "--" placeholder.
+static int cu_leading_gap(const char *s) {
+  char c = s[0];
+  if (c >= '0' && c <= '9') return s_cu_digit_lsb[(int)(c - '0')];
+  return (c == '-') ? CU_DASH_LSB : 0;
+}
+
+// Blank columns between the last glyph's ink and the end of its advance. A
+// right-aligned box ends on the advance, so pushing the box out by this much
+// lands the ink itself on the edge we are aiming at. The reset stamp always
+// ends in an hour digit; anything else gets no correction rather than a wrong
+// one.
+static int cu_trailing_gap(const char *s) {
+  size_t n = strlen(s);
+  if (n == 0) return 0;
+  char c = s[n - 1];
+  return (c >= '0' && c <= '9') ? s_cu_digit_rsb[(int)(c - '0')] : 0;
+}
+
 static void draw_cu_row(GContext *ctx, GRect inner, int gauge_y, int line_y,
-                        const char *prefix, int pct, const char *reset) {
+                        int pct, const char *reset) {
   int gx = inner.origin.x - TILE_PAD_X + (TILE_DBL - CU_GAUGE_W) / 2;
   GRect track = GRect(gx, inner.origin.y + gauge_y, CU_GAUGE_W, CU_GAUGE_H);
 
@@ -1647,18 +1691,28 @@ static void draw_cu_row(GContext *ctx, GRect inner, int gauge_y, int line_y,
   }
   graphics_context_set_fill_color(ctx, theme_bg());   // leave the context as found
 
-  int w = inner.size.w + TILE_PAD_X - T1_VAL_RIGHT_INSET;
-  // The prefix stays on the "--" form too, so the row keeps its shape while
-  // there is no figure to show.
-  char buf[12];
-  if (pct >= 0) snprintf(buf, sizeof(buf), "%s%d%%", prefix, pct);
-  else          snprintf(buf, sizeof(buf), "%s--", prefix);
+  // Both strings hang off the gauge's own x rather than the tile's padding,
+  // so the row cannot drift away from the rule above it.
+  int ty = inner.origin.y + line_y;
+
+  // "--" while there is no figure to show, so the row keeps its shape.
+  char buf[8];
+  if (pct >= 0) snprintf(buf, sizeof(buf), "%d%%", pct);
+  else          snprintf(buf, sizeof(buf), "--");
+
+  // Pulling the box left by the first glyph's bearing puts its first inked
+  // column on the gauge's first column.
+  int lsb = cu_leading_gap(buf);
   graphics_draw_text(ctx, buf, s_font_sb,
-                     GRect(inner.origin.x, inner.origin.y + line_y, w, T2_LINE_H),
+                     GRect(gx - lsb, ty, CU_GAUGE_W + lsb, T2_LINE_H),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
   if (reset[0] != '\0') {
+    // Right alignment lands the END OF THE ADVANCE on the box edge, so the
+    // box reaches past the gauge by whatever blank the last digit carries.
     graphics_draw_text(ctx, reset, s_font_sb,
-                       GRect(inner.origin.x, inner.origin.y + line_y, w, T2_LINE_H),
+                       GRect(gx, ty, CU_GAUGE_W + cu_trailing_gap(reset),
+                             T2_LINE_H),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
   }
 }
@@ -1688,8 +1742,10 @@ static void draw_wide_claude(GContext *ctx, GRect inner, int px) {
     return;
   }
 
-  draw_cu_row(ctx, inner, CU_GAUGE1_Y, T2_LINE1_Y, "S ", s_cu_session, s_cu_session_reset);
-  draw_cu_row(ctx, inner, CU_GAUGE2_Y, T2_LINE2_Y, "W ", s_cu_weekly,  s_cu_weekly_reset);
+  // No row labels: the top row is the session, the bottom the week, and the
+  // tile has not got the width to spell that out next to a date stamp.
+  draw_cu_row(ctx, inner, CU_GAUGE1_Y, T2_LINE1_Y, s_cu_session, s_cu_session_reset);
+  draw_cu_row(ctx, inner, CU_GAUGE2_Y, T2_LINE2_Y, s_cu_weekly,  s_cu_weekly_reset);
 }
 
 // ─── Wide tile: weather ──────────────────────────────────────────────────────

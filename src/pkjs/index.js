@@ -841,6 +841,55 @@ function nextNotStarted(instances) {
   return null;   // everything on offer is already under way
 }
 
+// ─── Keeping "next event" actually next ──────────────────────────────────────
+// The calendar source recomputes once a minute but ends its flow with
+// .distinctUntilChanged(), and two more layers downstream dedupe as well. So
+// an emission only reaches us when the PAYLOAD changes -- and the payload does
+// not change when an event merely starts, because the source selects on end
+// time and the event is still in the list.
+//
+// nextNotStarted() answers a question about the clock, not about the data, so
+// left to run only inside onData it would go on choosing an event that began
+// twenty minutes ago, right up until that event ended and the list finally
+// changed. Hence a cache and a recheck of our own.
+var lastCalInstances = [];
+var lastCalSent = null;
+var calHaveData = false;
+var CAL_RECHECK_MS = 30 * 1000;
+
+function applyCalendar() {
+  // Nothing has arrived yet -- no calendar plugin, or it has not answered --
+  // so there is nothing to recheck and no reason to blank the tile.
+  if (!calHaveData) return;
+  var inst = nextNotStarted(lastCalInstances);
+  var times = '', title = '';
+  if (inst) {
+    var p = inst.properties || {};
+    title = propText(p, 'name') || '';
+    if (propBool(p, 'all_day') === true) {
+      times = 'All day';
+    } else {
+      // starts_at/ends_at both offer shortText already formatted as a clock
+      // time by the plugin, which saves guessing at the user's 12/24h choice.
+      var a = propText(p, 'starts_at');
+      var b = propText(p, 'ends_at');
+      times = a ? (b ? a + '-' + b : a) : '';
+    }
+  }
+
+  // Only when the answer actually differs: this runs twice a minute, and the
+  // watch has no use for an AppMessage repeating what it already shows.
+  var now = times + '\u0000' + title;
+  if (now === lastCalSent) return;
+  lastCalSent = now;
+
+  var msg = {};
+  msg[messageKeys.CAL_TIMES] = times;
+  msg[messageKeys.CAL_TITLE] = title;
+  sendMsg(msg, inst ? ('Calendar: ' + times + ' ' + title)
+                    : 'Calendar: nothing upcoming');
+}
+
 function subscribeCalendar() {
   subscribe({
     category: 'calendar',
@@ -854,33 +903,17 @@ function subscribeCalendar() {
     // the watch, so the extra instances cost nothing there.
     limit: 5,
     onData: function (data) {
-      var inst = nextNotStarted(data && data.instances);
       setAvail(AVAIL_CAL, true);
-      var msg = {};
-      if (!inst) {
-        msg[messageKeys.CAL_TIMES] = '';
-        msg[messageKeys.CAL_TITLE] = '';
-        sendMsg(msg, 'Calendar: nothing upcoming');
-        return;
-      }
-      var p = inst.properties || {};
-      var title = propText(p, 'name') || '';
-      var times;
-      if (propBool(p, 'all_day') === true) {
-        times = 'All day';
-      } else {
-        // starts_at/ends_at both offer shortText already formatted as a clock
-        // time by the plugin, which saves guessing at the user's 12/24h choice.
-        var a = propText(p, 'starts_at');
-        var b = propText(p, 'ends_at');
-        times = a ? (b ? a + '-' + b : a) : '';
-      }
-      msg[messageKeys.CAL_TIMES] = times;
-      msg[messageKeys.CAL_TITLE] = title;
-      sendMsg(msg, 'Calendar: ' + times + ' ' + title);
+      lastCalInstances = (data && data.instances) || [];
+      calHaveData = true;
+      applyCalendar();
     },
     onError: onSourceError('Calendar', AVAIL_CAL, 'calendar')
   });
+
+  // See applyCalendar(): which of the cached events is "next" changes with the
+  // clock, not with the data, so it has to be re-asked on a timer of our own.
+  setInterval(applyCalendar, CAL_RECHECK_MS);
 }
 
 // ─── What is actually installed ──────────────────────────────────────────────
